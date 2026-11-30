@@ -783,6 +783,8 @@ const NAV_GROUPS = [
       { page: "laundry", label: "Laundry", icon: "fa-shirt", permission: "manage_laundry" },
       { page: "spa", label: "Spa", icon: "fa-spa", permission: "manage_spa" },
       { page: "bookings", label: "Bookings", icon: "fa-calendar-check", permission: "manage_bookings" },
+      { page: "late-checkouts", label: "Late checkouts", icon: "fa-clock", permission: "manage_bookings" },
+      { page: "stay-extensions", label: "Stay extensions", icon: "fa-calendar-plus", permission: "manage_bookings" },
       { page: "groupbookings", label: "Group Bookings", icon: "fa-people-group", permission: "manage_bookings" },
       { page: "orders", label: "Orders", icon: "fa-bell-concierge", permission: "manage_bookings" },
       { page: "stock", label: "Stock", icon: "fa-boxes-stacked", permission: "manage_stock" },
@@ -890,6 +892,8 @@ const PAGE_LOADERS = {
   laundry: loadLaundryPage,
   spa: loadSpaPage,
   bookings: loadBookingsPage,
+  "late-checkouts": loadLateCheckoutsPage,
+  "stay-extensions": loadStayExtensionsPage,
   groupbookings: loadGroupBookingsPage,
   orders: loadOrdersPage,
   stock: loadStockPage,
@@ -3296,6 +3300,115 @@ async function loadSettingsPage() {
 /* ============================================================
    SHARED / LOGIN / BOOT
    ============================================================ */
+/* ---------- PATCH25-STAY-EXTENSIONS: approve / decline requests for extra nights ---------- */
+let _seRows = [];
+const seEsc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const seDay = (d) => String(d || "").slice(0, 10);
+function seNotice(msg, type) { const n = document.getElementById("seNotice"); if (n) n.innerHTML = '<div class="notice ' + (type || "error") + '" role="alert">' + seEsc(msg) + "</div>"; }
+function seMoney(n, cur) { try { return typeof fmtMoney === "function" ? fmtMoney(n, cur) : (typeof money === "function" ? money(n, cur) : (cur || "") + " " + Number(n).toLocaleString()); } catch { return (cur || "") + " " + n; } }
+async function loadStayExtensionsPage() {
+  document.getElementById("pageContent").innerHTML = pageHeader("Stay extensions", "In-house guests ask for extra nights here. The room has already been checked as free and the nights priced - approving moves the check-out date and adds the nights to the guest's final bill.") +
+    '<div class="panel"><div class="toolbar"><select id="seStatus" aria-label="Filter by status" onchange="refreshStayExtensions()"><option value="REQUESTED">Waiting for a decision</option><option value="APPROVED">Approved</option><option value="DECLINED">Declined</option></select></div>' +
+    '<div id="seNotice"></div><table><thead><tr><th>Guest</th><th>Room</th><th>Check-out</th><th>Extra nights</th><th>Extra cost</th><th>Status</th><th></th></tr></thead><tbody id="seBody"><tr><td colspan="7" class="loading-state">Loading...</td></tr></tbody></table></div>';
+  await refreshStayExtensions();
+}
+async function refreshStayExtensions() {
+  const body = document.getElementById("seBody"); if (!body) return;
+  try {
+    const st = (document.getElementById("seStatus") || {}).value || "REQUESTED";
+    const d = await adminRequest("/manager/stay-extensions?status=" + encodeURIComponent(st));
+    _seRows = d.bookings || [];
+    body.innerHTML = _seRows.length ? _seRows.map((b) => {
+      const q = b.extendQuote || {}, m = { REQUESTED: "pending", APPROVED: "confirmed", DECLINED: "cancelled" }[b.extendStatus] || "pending";
+      return "<tr><td><b>" + seEsc((b.guest || {}).name || "-") + '</b><br><span style="color:var(--text-muted); font-size:0.78rem;">' + seEsc((b.guest || {}).phone || "") + "</span></td>" +
+        "<td>" + seEsc((b.room || {}).roomNumber || "-") + "</td><td>" + seEsc(seDay(b.checkOut)) + " &rarr; <b>" + seEsc(seDay(b.extendNewCheckOut)) + "</b></td>" +
+        "<td>" + seEsc(b.extendNights) + "</td><td>" + seEsc(seMoney(q.total || 0, b.currency)) + '</td><td><span class="badge badge-' + m + '">' + seEsc(String(b.extendStatus || "").toLowerCase()) + "</span></td>" +
+        "<td>" + (b.extendStatus === "REQUESTED" ? '<button class="btn btn-sm btn-primary" onclick="seOpen(\'' + seEsc(b.id) + '\')">Decide</button>' : "") + "</td></tr>";
+    }).join("") : '<tr><td colspan="7" class="empty-state">Nothing here.</td></tr>';
+  } catch (err) { body.innerHTML = '<tr><td colspan="7" class="empty-state">' + seEsc(err.message) + "</td></tr>"; }
+}
+function seClose() { const m = document.getElementById("seModal"); if (m) m.remove(); }
+function seOpen(id) {
+  const b = _seRows.find((x) => x.id === id); if (!b) return; const q = b.extendQuote || {};
+  seClose();
+  const ov = document.createElement("div"); ov.className = "modal-overlay"; ov.id = "seModal";
+  ov.innerHTML = '<div class="modal" role="dialog" aria-modal="true" style="max-width:520px;"><h3>Stay extension - ' + seEsc((b.guest || {}).name || "guest") + '</h3><div id="seModalNotice"></div>' +
+    "<p>Room <b>" + seEsc((b.room || {}).roomNumber || "-") + "</b> - now leaving " + seEsc(seDay(b.checkOut)) + ", wants to stay until <b>" + seEsc(seDay(b.extendNewCheckOut)) + "</b> (" + seEsc(b.extendNights) + " night(s)).</p>" +
+    "<p>Extra cost: <b>" + seEsc(seMoney(q.total || 0, b.currency)) + '</b> <span style="color:var(--text-muted)">(added to the final bill; room availability is re-checked when you approve)</span></p>' +
+    '<div class="form-field"><label for="seNote">Message to the guest <span style="color:var(--text-muted); font-weight:400;">(optional)</span></label><input type="text" id="seNote" maxlength="300"></div>' +
+    '<div class="modal-actions"><button class="btn btn-outline" onclick="seClose()">Cancel</button><button class="btn btn-danger" onclick="seDecide(\'' + seEsc(b.id) + '\', \'DECLINE\')">Decline</button><button class="btn btn-primary" onclick="seDecide(\'' + seEsc(b.id) + '\', \'APPROVE\')">Approve</button></div></div>';
+  document.body.appendChild(ov);
+}
+async function seDecide(id, decision) {
+  const note = (document.getElementById("seNote") || {}).value || "";
+  try {
+    await adminRequest("/manager/bookings/" + encodeURIComponent(id) + "/extend-stay", { method: "POST", body: JSON.stringify({ decision, note: note.trim() || undefined }) });
+    seClose(); await refreshStayExtensions();
+    seNotice(decision === "APPROVE" ? "Approved. The guest has been notified." : "Declined. The guest has been notified.", "success");
+  } catch (err) { const n = document.getElementById("seModalNotice"); if (n) n.innerHTML = '<div class="notice error" role="alert">' + seEsc(err.message) + "</div>"; }
+}
+
+/* ---------- PATCH22-LATE-CHECKOUTS (manager panel) ---------- */
+let _lcRows = [], _lcMeta = { standardCheckOut: "12:00", latest: "18:00" };
+const lcEsc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const lcDay = (iso) => iso ? new Date(iso).toLocaleDateString(undefined, { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }) : "—";
+const lcMoney = (n, cur) => { try { return new Intl.NumberFormat(undefined, { style: "currency", currency: cur || "NGN", maximumFractionDigits: 2 }).format(Number(n)); } catch { return `${cur || ""} ${n}`; } };
+function lcBadge(s) { const m = { REQUESTED: "pending", APPROVED: "confirmed", DECLINED: "cancelled" }[s] || "pending"; return `<span class="badge badge-${m}">${lcEsc(String(s || "").toLowerCase())}</span>`; }
+async function loadLateCheckoutsPage() {
+  document.getElementById("pageContent").innerHTML = `
+    ${pageHeader("Late checkouts", "Standard check-out is " + lcEsc(_lcMeta.standardCheckOut) + ". In-house guests ask for more time here — approve (with an optional fee) or decline. Anything not approved is checked out automatically at the standard time.")}
+    <div class="panel">
+      <div class="toolbar" style="margin-bottom:12px;"><select id="lcStatus" aria-label="Filter by status" onchange="refreshLateCheckouts()"><option value="REQUESTED">Waiting for a decision</option><option value="APPROVED">Approved</option><option value="DECLINED">Declined</option><option value="ALL">All</option></select> <span id="lcCounts" style="color:var(--text-muted); font-size:0.85rem; margin-left:10px;"></span></div>
+      <div id="lcNotice"></div>
+      <table><thead><tr><th>Guest</th><th>Room</th><th>Check-out</th><th>Wants until</th><th>Status</th><th></th></tr></thead>
+        <tbody id="lcBody"><tr><td colspan="6" class="loading-state">Loading…</td></tr></tbody></table>
+    </div>`;
+  await refreshLateCheckouts();
+}
+async function refreshLateCheckouts() {
+  const body = document.getElementById("lcBody"); if (!body) return;
+  try {
+    const d = await adminRequest(`/manager/late-checkouts?status=${encodeURIComponent((document.getElementById("lcStatus") || {}).value || "REQUESTED")}`);
+    _lcRows = d.bookings || []; _lcMeta = { standardCheckOut: d.standardCheckOut || "12:00", latest: d.latest || "18:00" };
+    const c = d.counts || {}; document.getElementById("lcCounts").textContent = `${c.REQUESTED || 0} waiting · ${c.APPROVED || 0} approved · ${c.DECLINED || 0} declined`;
+    body.innerHTML = _lcRows.length ? _lcRows.map((b) => `<tr>
+      <td><b>${lcEsc((b.guest || {}).name || "—")}</b><br><span style="color:var(--text-muted); font-size:0.78rem;">${lcEsc((b.guest || {}).phone || "")}</span></td>
+      <td>${lcEsc((b.room || {}).roomNumber || (b.room || {}).name || "—")}${b.roomNeededToday ? `<br><span class="badge badge-cancelled" title="Another guest is due into this room today">needed today</span>` : ""}</td>
+      <td>${lcDay(b.checkOut)}</td>
+      <td><b>${lcEsc(b.lateCheckoutStatus === "APPROVED" ? b.lateCheckoutApprovedUntil : (b.lateCheckoutRequestedUntil || "—"))}</b>${b.lateCheckoutFee ? `<br><span style="font-size:0.78rem;">fee ${lcEsc(lcMoney(b.lateCheckoutFee, b.currency))}</span>` : ""}</td>
+      <td>${lcBadge(b.lateCheckoutStatus)}</td>
+      <td><button class="btn btn-sm ${b.lateCheckoutStatus === "REQUESTED" ? "btn-primary" : "btn-outline"}" onclick="lcOpen('${lcEsc(b.id)}')">${b.lateCheckoutStatus === "REQUESTED" ? "Decide" : "Change"}</button></td></tr>`).join("")
+      : `<tr><td colspan="6" class="empty-state">Nothing here right now.</td></tr>`;
+  } catch (err) { body.innerHTML = `<tr><td colspan="6" class="empty-state">${lcEsc(err.message)}</td></tr>`; }
+}
+function lcClose() { const el = document.getElementById("lcModal"); if (el) el.remove(); }
+function lcOpen(id) {
+  const b = _lcRows.find((x) => x.id === id); if (!b) return;
+  const want = b.lateCheckoutApprovedUntil || b.lateCheckoutRequestedUntil, times = [];
+  for (let h = Number(_lcMeta.standardCheckOut.slice(0, 2)) + 1; h <= Number(_lcMeta.latest.slice(0, 2)); h++) times.push(String(h).padStart(2, "0") + ":00");
+  lcClose();
+  const ov = document.createElement("div"); ov.className = "modal-overlay"; ov.id = "lcModal";
+  ov.innerHTML = `<div class="modal" role="dialog" aria-modal="true" style="max-width:520px;"><h3>Late check-out — ${lcEsc((b.guest || {}).name || "guest")}</h3><div id="lcModalNotice"></div>
+    <p>Room <b>${lcEsc((b.room || {}).roomNumber || "—")}</b> · scheduled check-out ${lcDay(b.checkOut)} at ${lcEsc(_lcMeta.standardCheckOut)} · guest asked for <b>${lcEsc(b.lateCheckoutRequestedUntil || "—")}</b></p>
+    ${b.roomNeededToday ? `<div class="notice error">Another guest is due into this room today — approving may delay the room being ready.</div>` : `<div class="notice success">The room is free after this guest today.</div>`}
+    <div class="form-row"><div class="form-field"><label for="lcUntil">Allow until</label><select id="lcUntil">${times.map((t) => `<option value="${t}"${t === want ? " selected" : ""}>${t}</option>`).join("")}</select></div>
+      <div class="form-field"><label for="lcFee">Fee (optional, ${lcEsc(b.currency || "")})</label><input type="number" id="lcFee" min="0" step="0.01" value="${lcEsc(b.lateCheckoutFee ?? "")}" placeholder="0 = free"></div></div>
+    <div class="form-field"><label for="lcNote">Message to the guest (optional)</label><input type="text" id="lcNote" maxlength="300" value="${lcEsc(b.lateCheckoutNote || "")}"></div>
+    <p style="font-size:0.8rem; color:var(--text-muted);">The fee is added to the guest's invoice at check-out. The guest is notified either way.</p>
+    <div class="modal-actions"><button class="btn btn-outline" onclick="lcClose()">Cancel</button><button class="btn btn-danger" onclick="lcDecide('${lcEsc(b.id)}','DECLINE')">Decline</button><button class="btn btn-primary" onclick="lcDecide('${lcEsc(b.id)}','APPROVE')">Approve</button></div></div>`;
+  document.body.appendChild(ov);
+}
+async function lcDecide(id, decision) {
+  const val = (x) => { const el = document.getElementById(x); return el ? el.value.trim() : ""; };
+  const payload = { decision, note: val("lcNote") || undefined };
+  if (decision === "APPROVE") { payload.until = val("lcUntil"); if (val("lcFee") !== "") payload.fee = Number(val("lcFee")); }
+  try {
+    await adminRequest(`/manager/bookings/${encodeURIComponent(id)}/late-checkout`, { method: "POST", body: JSON.stringify(payload) });
+    lcClose(); await refreshLateCheckouts();
+    showNotice("lcNotice", decision === "APPROVE" ? "Approved. The guest has been notified." : "Declined. The guest has been notified.", "success");
+  } catch (err) { const n = document.getElementById("lcModalNotice"); if (n) n.innerHTML = `<div class="notice error">${lcEsc(err.message)}</div>`; }
+}
+
 function showNotice(containerId, message, type = "error") {
   const el = document.getElementById(containerId); if (!el) return;
   el.innerHTML = html`<div class="notice ${type}">${message}</div>`;
@@ -3658,6 +3771,7 @@ function fdOpenCheckOut(id) {
   const canPay = hasPermission("manage_payments");
   mp8OpenModal(`Check out — ${b.guest?.name || ""}`, html`
     <div class="form-field"><label>Late check-out fee</label><input id="coLateFee" type="number" min="0" step="0.01" placeholder="0.00" /></div>
+    ${canPay && String(b.checkOut).slice(0, 10) > new Date().toISOString().slice(0, 10) ? `<div class="form-field"><label>Early-departure credit <span style="font-weight:400">(guest leaves before ${String(b.checkOut).slice(0, 10)})</span></label><input id="coCredit" type="number" min="0" step="0.01" placeholder="0 = none" /><span class="form-hint">Shown on the invoice. Refund any money already paid separately.</span></div>` : ""}
     <div class="checkbox-item"><input type="checkbox" id="coSettleDeposit" checked /><label for="coSettleDeposit">Apply the deposit against the folio</label></div>
     <div class="checkbox-item"><input type="checkbox" id="coKeys" /><label for="coKeys">Accept missing keys</label></div>
     ${canPay ? html`<div class="checkbox-item"><input type="checkbox" id="coOutstanding" /><label for="coOutstanding">Allow departure with an outstanding balance</label></div>`
@@ -3670,6 +3784,7 @@ async function fdCheckOutConfirm(id) {
   const payload = { settleWithDeposit: mp8Checked("coSettleDeposit"), acceptMissingKeys: mp8Checked("coKeys") };
   if (document.getElementById("coOutstanding")) payload.allowOutstanding = mp8Checked("coOutstanding");
   const fee = mp8Val("coLateFee"); if (fee) payload.lateCheckOutFee = Number(fee);
+  const credit = mp8Val("coCredit"); if (credit && Number(credit) > 0) payload.earlyDepartureCredit = Number(credit);
   try {
     const res = await managerApi.checkOutBooking(id, payload);
     mp8CloseModal(); await fdRefresh();

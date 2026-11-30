@@ -1724,6 +1724,7 @@ const NAV_GROUPS = [
       { page: "revenue", label: "Revenue Management", icon: "fa-gauge-high", directorOnlyItem: true },
       { page: "analytics", label: "Analytics", icon: "fa-chart-pie", directorOnlyItem: true },
       { page: "nightaudit", label: "Night Audit", icon: "fa-moon" },
+      { page: "stayops", label: "Stay Operations", icon: "fa-door-closed", directorOnlyItem: true },
     ],
   },
   {
@@ -1913,6 +1914,7 @@ const PAGE_LOADERS = {
   performance: loadPerformancePage,
   analytics: loadAnalyticsPage,
   nightaudit: loadNightAuditPage,
+  stayops: loadStayOpsPage,
 
   // Marketing
   blog: loadBlogPage,
@@ -2008,6 +2010,29 @@ function moveCommandCursor(delta) {
   if (!_cmdkResults.length) return;
   _cmdkIndex = (_cmdkIndex + delta + _cmdkResults.length) % _cmdkResults.length;
   document.querySelectorAll(".cmdk-item").forEach((el, i) => el.classList.toggle("active", i === _cmdkIndex));
+}
+
+/* ---------- PATCH25-STAY-OPS: check-out policy, late check-outs, extensions (Director only) ---------- */
+async function loadStayOpsPage() {
+  const esc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const el = document.getElementById("pageContent");
+  const days = Number((document.getElementById("soDays") || {}).value) || 30;
+  el.innerHTML = pageHeader("Stay operations", "How the 12:00 check-out policy is working: late check-outs, fees earned, overstays, early departures and extended stays.") +
+    '<div class="toolbar"><label for="soDays" style="margin-right:8px;">Period</label><select id="soDays" onchange="loadStayOpsPage()">' +
+    [7, 30, 90, 365].map((d) => '<option value="' + d + '"' + (d === days ? " selected" : "") + ">Last " + d + " days</option>").join("") + '</select></div><div id="soBody"><div class="loading-state">Loading…</div></div>';
+  try {
+    const r = await adminRequest("/director/stay-ops-stats?days=" + days), t = r.totals;
+    const card = (v, l) => '<div class="stat-card"><b>' + esc(v) + "</b><span>" + esc(l) + "</span></div>";
+    const rows = r.branches.map((b) => "<tr><td>" + esc(b.branchName) + "</td><td>" + b.lateCheckouts.requested + " / " + b.lateCheckouts.approved + " / " + b.lateCheckouts.declined + "</td><td>" + esc(fmtMoney(b.lateCheckouts.feeRevenue)) +
+      "</td><td>" + b.checkOuts.automatic + " / " + b.checkOuts.byStaff + "</td><td>" + (b.overstaysNow.length ? '<span class="badge badge-cancelled">' + b.overstaysNow.length + "</span> " + esc(b.overstaysNow.map((o) => o.room + " " + o.guest).join(", ")) : "0") +
+      "</td><td>" + b.extensions.count + " (" + b.extensions.nights + " n)</td><td>" + esc(fmtMoney(b.extensions.revenue)) + "</td></tr>").join("");
+    document.getElementById("soBody").innerHTML =
+      '<div class="stats-grid">' + card(t.lateRequested, "Late check-out requests") + card(t.lateApproved, "Approved") + card(fmtMoney(t.lateFeeRevenue), "Late check-out fees") + card(fmtMoney(t.earlyCheckInRevenue), "Early check-in fees") +
+      card(t.automaticCheckOuts, "Auto check-outs at noon") + card(t.staffCheckOuts, "Checked out by staff") + card(t.overstaysNow, "Overstays right now") + card(t.extensions + " (" + t.extensionNights + " nights)", "Stay extensions") +
+      card(fmtMoney(t.extensionRevenue), "Extension revenue") + card(fmtMoney(t.earlyDepartureCredits), "Early-departure credits") + "</div>" +
+      '<div class="panel"><table><thead><tr><th>Branch</th><th>Late: asked / ok / no</th><th>Late fees</th><th>Check-outs: auto / staff</th><th>Overstays now</th><th>Extensions</th><th>Extension revenue</th></tr></thead><tbody>' +
+      (rows || '<tr><td colspan="7" class="empty-state">No branches.</td></tr>') + "</tbody></table></div>";
+  } catch (err) { document.getElementById("soBody").innerHTML = '<div class="notice error">' + esc(err.message) + "</div>"; }
 }
 
 function pageHeader(title, subtitle, actionHtml = "") {

@@ -650,6 +650,8 @@ const staffApi = {
   getReports: () => adminRequest("/manager/reports"),
   createWalkInBooking: (payload) => adminRequest("/manager/bookings", { method: "POST", body: JSON.stringify(payload) }),
   updateMyTask: (id, payload) => adminRequest(`/staff/my-tasks/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
+  listLateCheckouts: (status) => adminRequest(`/manager/late-checkouts?status=${encodeURIComponent(status || "REQUESTED")}`),
+  decideLateCheckout: (id, payload) => adminRequest(`/manager/bookings/${id}/late-checkout`, { method: "POST", body: JSON.stringify(payload) }),
   listVenueEnquiries: (status) => adminRequest(`/manager/venue-enquiries${status ? `?status=${encodeURIComponent(status)}` : ""}`),
   updateVenueEnquiry: (id, payload) => adminRequest(`/manager/venue-enquiries/${id}`, { method: "PATCH", body: JSON.stringify(payload) }),
 
@@ -711,6 +713,8 @@ const NAV_GROUPS = [
       { page: "place-order", label: "Place Order", icon: "fa-bell-concierge", permissions: ["manage_menu", "manage_laundry", "manage_spa"] },
       { page: "orders", label: "Orders", icon: "fa-receipt", permissions: ORDER_VIEW_PERMS, badgeId: "ordersNavBadge" },
       { page: "bookings", label: "Bookings", icon: "fa-calendar-check", permission: "manage_bookings" },
+      { page: "late-checkouts", label: "Late checkouts", icon: "fa-clock", permission: "manage_bookings", badgeId: "lateNavBadge" },
+      { page: "stay-extensions", label: "Stay extensions", icon: "fa-calendar-plus", permission: "manage_bookings" },
       { page: "stock", label: "Stock", icon: "fa-boxes-stacked", permission: "manage_stock" },
       { page: "events", label: "Events", icon: "fa-champagne-glasses", permission: "manage_events" },
       { page: "venue-enquiries", label: "Venue Enquiries", icon: "fa-landmark", permission: "manage_events", badgeId: "venueNavBadge" },
@@ -789,6 +793,8 @@ const PAGE_LOADERS = {
   stock: loadStockPage,
   events: loadEventsPage,
   "venue-enquiries": loadVenueEnquiriesPage,
+  "late-checkouts": loadLateCheckoutsPage,
+  "stay-extensions": loadStayExtensionsPage,
   tickets: loadTicketsPage,
   reports: loadReportsPage,
 };
@@ -803,7 +809,7 @@ function switchPage(page) {
   // link) still gets blocked here rather than trusting the click alone.
   const pagePermission = { rooms: "manage_rooms", menu: "manage_menu", bookings: "manage_bookings",
     stock: "manage_stock", events: "manage_events", tickets: "handle_tickets", reports: "view_reports",
-    "venue-enquiries": "manage_events" }[page];
+    "venue-enquiries": "manage_events", "late-checkouts": "manage_bookings", "stay-extensions": "manage_bookings" }[page];
   const pageAnyPermissions = { "place-order": ["manage_menu", "manage_laundry", "manage_spa"], orders: ORDER_VIEW_PERMS }[page];
   if (pagePermission && !hasPermission(pagePermission)) {
     container.innerHTML = html`<div class="empty-state">You don't have access to this section. Ask your Manager to grant it.</div>`;
@@ -2589,7 +2595,7 @@ document.getElementById("hamburgerBtn").addEventListener("click", () => toggleSi
    Shell & accessibility, live updates, notifications, global search,
    Orders / Bookings upgrades, walk-in booking, Venue Enquiries.
    ============================================================ */
-const PAGE_TITLES = { dashboard: "Dashboard", "my-shift": "My Shift", rooms: "Rooms", housekeeping: "Housekeeping", menu: "Menu", "place-order": "Place Order", orders: "Orders", bookings: "Bookings", stock: "Stock", events: "Events", "venue-enquiries": "Venue Enquiries", tickets: "Tickets", reports: "Reports" };
+const PAGE_TITLES = { dashboard: "Dashboard", "my-shift": "My Shift", rooms: "Rooms", housekeeping: "Housekeeping", menu: "Menu", "place-order": "Place Order", orders: "Orders", bookings: "Bookings", stock: "Stock", events: "Events", "venue-enquiries": "Venue Enquiries", "late-checkouts": "Late checkouts", "stay-extensions": "Stay extensions", tickets: "Tickets", reports: "Reports" };
 let _currentPage = "dashboard", _navCount = 0;
 
 function afterPageSwitch(page) {
@@ -2740,7 +2746,7 @@ window.addEventListener("online", syncOnline); window.addEventListener("offline"
 let _notifs = [];
 try { _notifs = JSON.parse(sessionStorage.getItem("stf_notifs") || "[]"); } catch { _notifs = []; }
 function saveNotifs() { try { sessionStorage.setItem("stf_notifs", JSON.stringify(_notifs.slice(0, 30))); } catch { /* storage blocked: tray still works this session */ } }
-const NOTIF_ROUTES = { "/orders": "orders", "/bookings": "bookings", "/housekeeping": "housekeeping", "/venue-enquiries": "venue-enquiries", "/tickets": "tickets", "/events": "events", "/stock": "stock" };
+const NOTIF_ROUTES = { "/orders": "orders", "/bookings": "bookings", "/housekeeping": "housekeeping", "/venue-enquiries": "venue-enquiries", "/late-checkouts": "late-checkouts", "/stay-extensions": "stay-extensions", "/tickets": "tickets", "/events": "events", "/stock": "stock" };
 function onStaffNotification(n, kind) {
   _notifs.unshift({ id: Date.now() + Math.random(), title: n.title || "Notification", body: n.body || "", url: n.url || "", at: new Date().toISOString(), read: false });
   _notifs = _notifs.slice(0, 30); saveNotifs(); renderBell();
@@ -2782,7 +2788,7 @@ document.addEventListener("click", (e) => {
 let _liveTimer = null, _liveSoon = null;
 function refreshCurrentPage() {
   if (!getToken() || document.hidden || !navigator.onLine || openOverlays().length) return;
-  const fn = { orders: typeof refreshOrdersQueue === "function" && refreshOrdersQueue, bookings: typeof refreshBookingsTable === "function" && refreshBookingsTable, housekeeping: typeof refreshHousekeepingBoard === "function" && refreshHousekeepingBoard, tickets: typeof refreshTicketsTable === "function" && refreshTicketsTable, "venue-enquiries": venueRefresh, "my-shift": refreshMyTasks }[_currentPage];
+  const fn = { "late-checkouts": typeof refreshLateCheckouts === "function" && refreshLateCheckouts, orders: typeof refreshOrdersQueue === "function" && refreshOrdersQueue, bookings: typeof refreshBookingsTable === "function" && refreshBookingsTable, housekeeping: typeof refreshHousekeepingBoard === "function" && refreshHousekeepingBoard, tickets: typeof refreshTicketsTable === "function" && refreshTicketsTable, "venue-enquiries": venueRefresh, "my-shift": refreshMyTasks }[_currentPage];
   if (fn) Promise.resolve(fn()).catch(() => {});
 }
 function liveRefreshSoon() { clearTimeout(_liveSoon); _liveSoon = setTimeout(() => { refreshCurrentPage(); refreshBadges(); }, 1500); }
@@ -2797,6 +2803,9 @@ async function refreshBadges() {
   refreshTicketsBadgeSilently();
   if (ORDER_VIEW_PERMS.some((p) => hasPermission(p))) {
     try { const d = await staffApi.listOrders({ active: "1", limit: 100 }); setNavBadge("ordersNavBadge", (d.orders || []).filter((o) => o.status === "PENDING").length); } catch { /* badge only */ }
+  }
+  if (hasPermission("manage_bookings")) {
+    try { const d = await staffApi.listLateCheckouts("REQUESTED"); setNavBadge("lateNavBadge", (d.counts && d.counts.REQUESTED) || 0); } catch { /* badge only */ }
   }
   if (hasPermission("manage_events")) {
     try { const d = await staffApi.listVenueEnquiries(); setNavBadge("venueNavBadge", (d.counts && d.counts.NEW) || 0); } catch { /* badge only */ }
@@ -2980,8 +2989,8 @@ async function refreshBookingsTable() {
       <tr><td>${b.guest.name}<br><span style="color:var(--text-muted); font-size:0.78rem;">${b.guest.email}${b.guest.phone ? " · " + b.guest.phone : ""}</span></td>
       <td>${b.room ? `${b.room.name} — ${b.room.roomNumber}` : html`<span style="color:var(--text-muted);">Not assigned yet</span>`}</td>
       <td>${b.checkIn.slice(0, 10)} → ${b.checkOut.slice(0, 10)}<br><span style="color:var(--text-muted); font-size:0.78rem;">${nights} night${nights === 1 ? "" : "s"}</span></td>
-      <td><span class="badge badge-${b.status.toLowerCase()}">${b.status.replace(/_/g, " ")}</span></td>
-      <td>${b.status === "CHECKED_IN" ? html`<button class="btn btn-sm btn-outline" onclick="openFolioModal('${b.id}')">Check out</button><button class="btn btn-sm btn-outline" onclick="openAssignRoomModal('${b.id}')">Change room</button>`
+      <td><span class="badge badge-${b.status.toLowerCase()}">${b.status.replace(/_/g, " ")}</span>${overstayBadge(b)}</td>
+      <td>${b.status === "CHECKED_IN" ? html`<button class="btn btn-sm ${isOverstay(b) ? "btn-danger" : "btn-outline"}" onclick="openFolioModal('${b.id}')">${isOverstay(b) ? "Settle & check out" : "Check out"}</button><button class="btn btn-sm btn-outline" onclick="openAssignRoomModal('${b.id}')">Change room</button>`
         : b.status === "CONFIRMED" ? html`<button class="btn btn-sm btn-outline" onclick="openCheckInModal('${b.id}')">Check in</button>`
         : NEXT_STATUS[b.status] ? html`<button class="btn btn-sm btn-outline" onclick="advanceBooking('${b.id}','${NEXT_STATUS[b.status]}')">${NEXT_STATUS[b.status].replace("_", " ").toLowerCase()}</button>` : ""}
       ${["PENDING", "CONFIRMED"].includes(b.status) ? html`<button class="btn btn-sm btn-danger" onclick="advanceBooking('${b.id}','CANCELLED')">Cancel</button>` : ""}</td></tr>`;
@@ -3178,6 +3187,154 @@ async function venueAct(id, status) {
     await staffApi.updateVenueEnquiry(id, payload);
     closeSimpleModal(); await venueRefresh();
     showNotice("veNotice", status ? "Saved. The guest has been notified." : "Notes saved.", "success");
+  } catch (err) { simpleModalNotice(err.message); }
+}
+
+/* ---------- PATCH25-STAY-EXTENSIONS: approve / decline requests for extra nights ---------- */
+let _seRows = [];
+const seEsc = (v) => String(v == null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const seDay = (d) => String(d || "").slice(0, 10);
+function seNotice(msg, type) { const n = document.getElementById("seNotice"); if (n) n.innerHTML = '<div class="notice ' + (type || "error") + '" role="alert">' + seEsc(msg) + "</div>"; }
+function seMoney(n, cur) { try { return typeof fmtMoney === "function" ? fmtMoney(n, cur) : (typeof money === "function" ? money(n, cur) : (cur || "") + " " + Number(n).toLocaleString()); } catch { return (cur || "") + " " + n; } }
+async function loadStayExtensionsPage() {
+  document.getElementById("pageContent").innerHTML = pageHeader("Stay extensions", "In-house guests ask for extra nights here. The room has already been checked as free and the nights priced - approving moves the check-out date and adds the nights to the guest's final bill.") +
+    '<div class="panel"><div class="toolbar"><select id="seStatus" aria-label="Filter by status" onchange="refreshStayExtensions()"><option value="REQUESTED">Waiting for a decision</option><option value="APPROVED">Approved</option><option value="DECLINED">Declined</option></select></div>' +
+    '<div id="seNotice"></div><table><thead><tr><th>Guest</th><th>Room</th><th>Check-out</th><th>Extra nights</th><th>Extra cost</th><th>Status</th><th></th></tr></thead><tbody id="seBody"><tr><td colspan="7" class="loading-state">Loading...</td></tr></tbody></table></div>';
+  await refreshStayExtensions();
+}
+async function refreshStayExtensions() {
+  const body = document.getElementById("seBody"); if (!body) return;
+  try {
+    const st = (document.getElementById("seStatus") || {}).value || "REQUESTED";
+    const d = await adminRequest("/manager/stay-extensions?status=" + encodeURIComponent(st));
+    _seRows = d.bookings || [];
+    body.innerHTML = _seRows.length ? _seRows.map((b) => {
+      const q = b.extendQuote || {}, m = { REQUESTED: "pending", APPROVED: "confirmed", DECLINED: "cancelled" }[b.extendStatus] || "pending";
+      return "<tr><td><b>" + seEsc((b.guest || {}).name || "-") + '</b><br><span style="color:var(--text-muted); font-size:0.78rem;">' + seEsc((b.guest || {}).phone || "") + "</span></td>" +
+        "<td>" + seEsc((b.room || {}).roomNumber || "-") + "</td><td>" + seEsc(seDay(b.checkOut)) + " &rarr; <b>" + seEsc(seDay(b.extendNewCheckOut)) + "</b></td>" +
+        "<td>" + seEsc(b.extendNights) + "</td><td>" + seEsc(seMoney(q.total || 0, b.currency)) + '</td><td><span class="badge badge-' + m + '">' + seEsc(String(b.extendStatus || "").toLowerCase()) + "</span></td>" +
+        "<td>" + (b.extendStatus === "REQUESTED" ? '<button class="btn btn-sm btn-primary" onclick="seOpen(\'' + seEsc(b.id) + '\')">Decide</button>' : "") + "</td></tr>";
+    }).join("") : '<tr><td colspan="7" class="empty-state">Nothing here.</td></tr>';
+  } catch (err) { body.innerHTML = '<tr><td colspan="7" class="empty-state">' + seEsc(err.message) + "</td></tr>"; }
+}
+function seClose() { const m = document.getElementById("seModal"); if (m) m.remove(); }
+function seOpen(id) {
+  const b = _seRows.find((x) => x.id === id); if (!b) return; const q = b.extendQuote || {};
+  seClose();
+  const ov = document.createElement("div"); ov.className = "modal-overlay"; ov.id = "seModal";
+  ov.innerHTML = '<div class="modal" role="dialog" aria-modal="true" style="max-width:520px;"><h3>Stay extension - ' + seEsc((b.guest || {}).name || "guest") + '</h3><div id="seModalNotice"></div>' +
+    "<p>Room <b>" + seEsc((b.room || {}).roomNumber || "-") + "</b> - now leaving " + seEsc(seDay(b.checkOut)) + ", wants to stay until <b>" + seEsc(seDay(b.extendNewCheckOut)) + "</b> (" + seEsc(b.extendNights) + " night(s)).</p>" +
+    "<p>Extra cost: <b>" + seEsc(seMoney(q.total || 0, b.currency)) + '</b> <span style="color:var(--text-muted)">(added to the final bill; room availability is re-checked when you approve)</span></p>' +
+    '<div class="form-field"><label for="seNote">Message to the guest <span style="color:var(--text-muted); font-weight:400;">(optional)</span></label><input type="text" id="seNote" maxlength="300"></div>' +
+    '<div class="modal-actions"><button class="btn btn-outline" onclick="seClose()">Cancel</button><button class="btn btn-danger" onclick="seDecide(\'' + seEsc(b.id) + '\', \'DECLINE\')">Decline</button><button class="btn btn-primary" onclick="seDecide(\'' + seEsc(b.id) + '\', \'APPROVE\')">Approve</button></div></div>';
+  document.body.appendChild(ov);
+}
+async function seDecide(id, decision) {
+  const note = (document.getElementById("seNote") || {}).value || "";
+  try {
+    await adminRequest("/manager/bookings/" + encodeURIComponent(id) + "/extend-stay", { method: "POST", body: JSON.stringify({ decision, note: note.trim() || undefined }) });
+    seClose(); await refreshStayExtensions();
+    seNotice(decision === "APPROVE" ? "Approved. The guest has been notified." : "Declined. The guest has been notified.", "success");
+  } catch (err) { const n = document.getElementById("seModalNotice"); if (n) n.innerHTML = '<div class="notice error" role="alert">' + seEsc(err.message) + "</div>"; }
+}
+
+/* ---------- PATCH25-OVERSTAY: in-house guests past check-out time, and early-departure credit ---------- */
+function isOverstay(b) {
+  if (!b || b.status !== "CHECKED_IN") return false;
+  const now = new Date(), today = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+  const co = String(b.checkOut).slice(0, 10);
+  return co < today || (co === today && now.getHours() >= 12);
+}
+function overstayBadge(b) { return isOverstay(b) ? html`<br><span class="badge badge-cancelled" title="Past check-out time and still in the room - settle the folio and check out">overstay</span>` : ""; }
+function isEarlyDeparture(b) {
+  if (!b || b.status !== "CHECKED_IN") return false;
+  const now = new Date(), today = now.getFullYear() + "-" + String(now.getMonth() + 1).padStart(2, "0") + "-" + String(now.getDate()).padStart(2, "0");
+  return String(b.checkOut).slice(0, 10) > today;
+}
+const _refreshFolio25 = refreshFolioModal;
+refreshFolioModal = async function (bookingId) {
+  await _refreshFolio25.apply(this, arguments);
+  try {
+    const b = (typeof _bookingsCache !== "undefined" ? _bookingsCache : []).find((x) => x.id === bookingId);
+    const box = document.getElementById("folioModalContent");
+    if (!b || !box || !hasPermission("manage_payments") || !isEarlyDeparture(b) || document.getElementById("folioCredit")) return;
+    const acts = box.querySelector(".modal-actions"); if (!acts) return;
+    const d = document.createElement("div"); d.className = "form-field"; d.id = "folioCreditField";
+    d.innerHTML = html`<label for="folioCredit">Early-departure credit <span style="color:var(--text-muted); font-weight:400;">(optional, ${b.currency || ""})</span></label>
+      <input type="number" id="folioCredit" min="0" step="0.01" placeholder="0 = none">
+      <small style="color:var(--text-muted);">Guest is leaving before ${String(b.checkOut).slice(0, 10)}. The credit shows on the invoice; refund any money already paid separately.</small>`;
+    acts.parentNode.insertBefore(d, acts);
+  } catch { /* optional extra */ }
+};
+const _perform25 = performCheckOut;
+performCheckOut = async function (bookingId, extraFlags = {}) {
+  const el = document.getElementById("folioCredit"), v = el ? Number(el.value) : 0;
+  if (v > 0 && extraFlags.earlyDepartureCredit === undefined) extraFlags = { ...extraFlags, earlyDepartureCredit: v };
+  return _perform25.call(this, bookingId, extraFlags);
+};
+
+/* ---------- PATCH21-LATE-CHECKOUTS: approve / decline late check-out requests ---------- */
+let _lateRows = [], _lateMeta = { standardCheckOut: "12:00", latest: "18:00" };
+function lateBadge(s) { const m = { REQUESTED: "pending", APPROVED: "confirmed", DECLINED: "cancelled" }[s] || "pending"; return html`<span class="badge badge-${m}">${String(s || "").toLowerCase()}</span>`; }
+function lateTimes() {
+  const out = [], [h0] = String(_lateMeta.standardCheckOut).split(":").map(Number), [h1] = String(_lateMeta.latest).split(":").map(Number);
+  for (let h = h0 + 1; h <= h1; h++) out.push(String(h).padStart(2, "0") + ":00");
+  return out;
+}
+async function loadLateCheckoutsPage() {
+  document.getElementById("pageContent").innerHTML = html`
+    ${pageHeader("Late checkouts", "Standard check-out is " + _lateMeta.standardCheckOut + ". Guests still in-house ask for more time here — approve (with an optional fee) or decline. Anything not approved is checked out automatically at the standard time.")}
+    <div class="stats-grid" id="lateStats"></div>
+    <div class="panel">
+      <div class="toolbar"><select id="lateStatus" aria-label="Filter by status" onchange="refreshLateCheckouts()"><option value="REQUESTED">Waiting for a decision</option><option value="APPROVED">Approved</option><option value="DECLINED">Declined</option><option value="ALL">All</option></select></div>
+      <div id="lateNotice"></div>
+      <table><thead><tr><th>Guest</th><th>Room</th><th>Check-out</th><th>Wants until</th><th>Status</th><th></th></tr></thead>
+        <tbody id="lateBody"><tr><td colspan="6" class="loading-state">Loading…</td></tr></tbody></table>
+    </div>`;
+  await refreshLateCheckouts();
+}
+async function refreshLateCheckouts() {
+  const body = document.getElementById("lateBody"); if (!body) return;
+  try {
+    const d = await staffApi.listLateCheckouts((document.getElementById("lateStatus") || {}).value || "REQUESTED");
+    _lateRows = d.bookings || []; _lateMeta = { standardCheckOut: d.standardCheckOut || "12:00", latest: d.latest || "18:00" };
+    const c = d.counts || {};
+    const stats = document.getElementById("lateStats");
+    if (stats) stats.innerHTML = html.join([["REQUESTED", "waiting"], ["APPROVED", "approved"], ["DECLINED", "declined"]].map(([k, l]) => html`<div class="stat-card"><b>${c[k] || 0}</b><span>${l}</span></div>`));
+    setNavBadge("lateNavBadge", c.REQUESTED || 0);
+    body.innerHTML = _lateRows.length ? html.join(_lateRows.map((b) => html`<tr>
+      <td><b>${(b.guest || {}).name || "—"}</b><br><span style="color:var(--text-muted); font-size:0.78rem;">${(b.guest || {}).phone || ""}</span></td>
+      <td>${(b.room || {}).roomNumber || (b.room || {}).name || "—"}${b.roomNeededToday ? html`<br><span class="badge badge-cancelled" title="Another guest is due into this room today">needed today</span>` : ""}</td>
+      <td>${venueDay(b.checkOut)}</td>
+      <td><b>${b.lateCheckoutStatus === "APPROVED" ? b.lateCheckoutApprovedUntil : (b.lateCheckoutRequestedUntil || "—")}</b>${b.lateCheckoutFee ? html`<br><span style="font-size:0.78rem;">fee ${money(b.lateCheckoutFee, b.currency)}</span>` : ""}</td>
+      <td>${lateBadge(b.lateCheckoutStatus)}</td>
+      <td><button class="btn btn-sm ${b.lateCheckoutStatus === "REQUESTED" ? "btn-primary" : "btn-outline"}" onclick="lateOpen('${b.id}')">${b.lateCheckoutStatus === "REQUESTED" ? "Decide" : "Change"}</button></td></tr>`)) : html`<tr><td colspan="6" class="empty-state">Nothing here right now.</td></tr>`;
+  } catch (err) { body.innerHTML = html`<tr><td colspan="6" class="empty-state">${err.message}</td></tr>`; }
+}
+function lateOpen(id) {
+  const b = _lateRows.find((x) => x.id === id); if (!b) return;
+  const times = lateTimes(), want = b.lateCheckoutApprovedUntil || b.lateCheckoutRequestedUntil;
+  openSimpleModal("Late check-out — " + (((b.guest || {}).name) || "guest"), html`
+    <div class="summary-line"><span>Room</span><span>${(b.room || {}).roomNumber || "—"}</span></div>
+    <div class="summary-line"><span>Scheduled check-out</span><span>${venueDay(b.checkOut)} at ${_lateMeta.standardCheckOut}</span></div>
+    <div class="summary-line"><span>Guest asked for</span><span><b>${b.lateCheckoutRequestedUntil || "—"}</b></span></div>
+    ${b.roomNeededToday ? html`<div class="notice error" role="alert">Another guest is due into this room today — approving may delay the room being ready.</div>` : html`<div class="notice success">The room is free after this guest today.</div>`}
+    <div class="form-row"><div class="form-field"><label for="lateUntil">Allow until</label><select id="lateUntil">${html.join(times.map((t) => html`<option value="${t}" ${t === want ? "selected" : ""}>${t}</option>`))}</select></div>
+      <div class="form-field"><label for="lateFee">Fee <span style="color:var(--text-muted); font-weight:400;">(optional, ${b.currency || ""})</span></label><input type="number" id="lateFee" min="0" step="0.01" value="${b.lateCheckoutFee ?? ""}" placeholder="0 = free"></div></div>
+    <div class="form-field"><label for="lateNote">Message to the guest <span style="color:var(--text-muted); font-weight:400;">(optional)</span></label><input type="text" id="lateNote" maxlength="300" value="${b.lateCheckoutNote || ""}"></div>
+    <p style="font-size:0.8rem; color:var(--text-muted);">The fee is added to the guest's invoice at check-out. The guest is notified either way.</p>`,
+    html`<button class="btn btn-outline" onclick="closeSimpleModal()">Cancel</button>
+      <button class="btn btn-danger" onclick="lateDecide('${b.id}', 'DECLINE')">Decline</button>
+      <button class="btn btn-primary" onclick="lateDecide('${b.id}', 'APPROVE')">Approve</button>`);
+}
+async function lateDecide(id, decision) {
+  const val = (x) => { const el = document.getElementById(x); return el ? el.value.trim() : ""; };
+  const payload = { decision, note: val("lateNote") || undefined };
+  if (decision === "APPROVE") { payload.until = val("lateUntil"); if (val("lateFee") !== "") payload.fee = Number(val("lateFee")); }
+  try {
+    await staffApi.decideLateCheckout(id, payload);
+    closeSimpleModal(); await refreshLateCheckouts();
+    showNotice("lateNotice", decision === "APPROVE" ? "Approved. The guest has been notified." : "Declined. The guest has been notified.", "success");
   } catch (err) { simpleModalNotice(err.message); }
 }
 

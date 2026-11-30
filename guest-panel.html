@@ -418,6 +418,7 @@ input[aria-invalid="true"] { border-color: var(--danger) !important; }
       <form id="registerForm" style="display:none;" novalidate>
         <div class="form-field"><label for="regName">Full name</label><input type="text" id="regName" autocomplete="name" maxlength="100" required><div class="field-err" id="regNameErr" role="alert"></div></div>
         <div class="form-field"><label for="regEmail">Email</label><input type="email" id="regEmail" autocomplete="email" inputmode="email" autocapitalize="none" spellcheck="false" maxlength="254" required><div class="field-err" id="regEmailErr" role="alert"></div></div>
+        <div class="form-field"><label for="regCountry">Country</label><select id="regCountry" autocomplete="country" required aria-describedby="regCountryErr"></select><div class="hint">Used to show prices in your currency and to read your phone number.</div><div class="field-err" id="regCountryErr" role="alert" style="color:var(--danger);font-size:.8rem;margin-top:5px"></div></div>
         <div class="form-field"><label for="regPhone">Phone <span class="opt">(optional)</span></label><input type="tel" id="regPhone" autocomplete="tel" inputmode="tel" maxlength="24" placeholder="+234 801 234 5678"><div class="hint">Used only for your stay, e.g. if we need to reach you on arrival.</div><div class="field-err" id="regPhoneErr" role="alert"></div></div>
         <div class="form-field"><label for="regPassword">Password</label>
           <div class="pw-wrap"><input type="password" id="regPassword" autocomplete="new-password" minlength="8" maxlength="72" aria-describedby="regRules" required><button type="button" class="pw-toggle" aria-label="Show password" onclick="togglePw(this)"><i class="fas fa-eye"></i></button></div>
@@ -1192,6 +1193,136 @@ $("registerForm").addEventListener("submit", async (e) => {
 bindStrength("regPassword", "regStrength");
 bindStrength("resetPw", "resetStrength");
 
+/* ---- PATCH20-LATE-STATUS: late check-out is now a real request with a visible state ---- */
+function lateCheckoutBlock(b) {
+  const st = b.lateCheckoutStatus || "NONE";
+  if (st === "REQUESTED") return html`<span class="badge badge-pending" title="Waiting for the team to confirm">Late check-out requested${b.lateCheckoutRequestedUntil ? ` · ${b.lateCheckoutRequestedUntil}` : ""}</span>
+    <button class="btn btn-ghost btn-sm" onclick="cancelLateCheckout('${b.id}', this)">Cancel request</button>`;
+  if (st === "APPROVED") return html`<span class="badge badge-confirmed">Late check-out approved · until ${b.lateCheckoutApprovedUntil || ""}${Number(b.lateCheckoutFee) > 0 ? ` · fee ${money(b.lateCheckoutFee, b.currency)}` : ""}</span>`;
+  return html`${st === "DECLINED" ? html`<span class="badge badge-cancelled" title="${b.lateCheckoutNote || ""}">Late check-out not available</span>` : ""}
+    <button class="btn btn-outline btn-sm" onclick="openLateCheckout('${b.id}')"><i class="fas fa-clock"></i> ${st === "DECLINED" ? "Ask again" : "Late checkout"}</button>`;
+}
+/* ---- PATCH25-EXTEND-STAY: ask for extra nights while in-house ---- */
+function extendStayBlock(b) {
+  const st = b.extendStatus || "NONE";
+  if (st === "REQUESTED") return html`<span class="badge badge-pending" title="Waiting for the team to confirm">Extension requested · ${b.extendNights || ""} night(s)</span>
+    <button class="btn btn-ghost btn-sm" onclick="cancelExtendStay('${b.id}', this)">Cancel request</button>`;
+  return html`${st === "DECLINED" ? html`<span class="badge badge-cancelled" title="${b.extendNote || ""}">Extension not available</span>` : ""}
+    <button class="btn btn-outline btn-sm" onclick="openExtendStay('${b.id}', '${b.checkOut}', '${b.currency || ""}')"><i class="fas fa-calendar-plus"></i> Extend stay</button>`;
+}
+async function cancelExtendStay(id, btn) {
+  await withBusy(btn, async () => {
+    try { const r = await guestRequest(`/guest/bookings/${id}/extend-stay`, { method: "DELETE" }); toast(r.message || "Request cancelled.", "info"); loadMyBookingsPage(); }
+    catch (err) { toast(err.message, "error"); }
+  }, "Cancelling…");
+}
+function openExtendStay(id, checkOut, currency) {
+  const m = openModal(html`<h3>Extend your stay</h3><p class="modal-sub">Currently leaving <b>${fmtDay(checkOut, { weekday: "short" })}</b>. Choose how many extra nights you'd like; the team will confirm, and the cost is added to your final bill.</p>
+    <div id="exNotice"></div>
+    <div class="form-field"><label for="exNights">Extra nights</label>
+      <select id="exNights">${raw([1, 2, 3, 4, 5, 6, 7, 10, 14].map((n) => `<option value="${n}">${n} night${n === 1 ? "" : "s"}</option>`).join(""))}</select></div>
+    <div class="notice" id="exQuote" aria-live="polite">Checking availability…</div>
+    <div class="modal-actions"><button type="button" class="btn btn-outline" onclick="closeModal(this)">Close</button><button class="btn btn-primary" id="exBtn" type="button" disabled>Request extension</button></div>`);
+  let ok = false;
+  const q = async () => {
+    const n = Number($("exNights").value); ok = false; $("exBtn").disabled = true; $("exQuote").textContent = "Checking availability…";
+    try {
+      const r = await guestRequest(`/guest/bookings/${id}/extend-quote?nights=${n}`);
+      if (!r.available) { $("exQuote").textContent = r.message || "Not available for those dates."; return; }
+      $("exQuote").textContent = `Stay until ${fmtDay(r.newCheckOut, { weekday: "short" })} · extra cost ${money(r.total, r.currency || currency)} (added to your final bill).`;
+      ok = true; $("exBtn").disabled = false;
+    } catch (err) { $("exQuote").textContent = err.message; }
+  };
+  $("exNights").addEventListener("change", q); q();
+  $("exBtn").addEventListener("click", () => withBusy($("exBtn"), async () => {
+    if (!ok) return;
+    try { const r = await guestRequest(`/guest/bookings/${id}/extend-stay`, { method: "POST", body: JSON.stringify({ nights: Number($("exNights").value) }) }); closeModal(m); toast(r.message || "Requested.", "success"); loadMyBookingsPage(); }
+    catch (err) { showNotice("exNotice", err.message); }
+  }, "Sending…"));
+}
+
+async function cancelLateCheckout(id, btn) {
+  await withBusy(btn, async () => {
+    try { const r = await guestRequest(`/guest/bookings/${id}/late-checkout`, { method: "DELETE" }); toast(r.message || "Request cancelled.", "info"); loadMyBookingsPage(); }
+    catch (err) { toast(err.message, "error"); }
+  }, "Cancelling…");
+}
+
+
+/* ============================================================
+   PATCH18-COUNTRY: country at sign-up, currency hints, late-checkout hours
+   ============================================================ */
+const COUNTRY_CODES = ["AD", "AE", "AF", "AG", "AI", "AL", "AM", "AO", "AR", "AS", "AT", "AU", "AW", "AX", "AZ", "BA", "BB", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BL", "BM", "BN", "BO", "BQ", "BR", "BS", "BT", "BW", "BY", "BZ", "CA", "CC", "CD", "CF", "CG", "CH", "CI", "CK", "CL", "CM", "CN", "CO", "CR", "CU", "CV", "CW", "CX", "CY", "CZ", "DE", "DJ", "DK", "DM", "DO", "DZ", "EC", "EE", "EG", "EH", "ER", "ES", "ET", "FI", "FJ", "FK", "FM", "FO", "FR", "GA", "GB", "GD", "GE", "GF", "GG", "GH", "GI", "GL", "GM", "GN", "GP", "GQ", "GR", "GT", "GU", "GW", "GY", "HK", "HN", "HR", "HT", "HU", "ID", "IE", "IL", "IM", "IN", "IQ", "IR", "IS", "IT", "JE", "JM", "JO", "JP", "KE", "KG", "KH", "KI", "KM", "KN", "KP", "KR", "KW", "KY", "KZ", "LA", "LB", "LC", "LI", "LK", "LR", "LS", "LT", "LU", "LV", "LY", "MA", "MC", "MD", "ME", "MF", "MG", "MH", "MK", "ML", "MM", "MN", "MO", "MP", "MQ", "MR", "MS", "MT", "MU", "MV", "MW", "MX", "MY", "MZ", "NA", "NC", "NE", "NF", "NG", "NI", "NL", "NO", "NP", "NR", "NU", "NZ", "OM", "PA", "PE", "PF", "PG", "PH", "PK", "PL", "PM", "PN", "PR", "PS", "PT", "PW", "PY", "QA", "RE", "RO", "RS", "RU", "RW", "SA", "SB", "SC", "SD", "SE", "SG", "SH", "SI", "SJ", "SK", "SL", "SM", "SN", "SO", "SR", "SS", "ST", "SV", "SX", "SY", "SZ", "TC", "TD", "TG", "TH", "TJ", "TK", "TL", "TM", "TN", "TO", "TR", "TT", "TV", "TW", "TZ", "UA", "UG", "US", "UY", "UZ", "VA", "VC", "VE", "VG", "VI", "VN", "VU", "WF", "WS", "YE", "YT", "ZA", "ZM", "ZW"];
+const COUNTRY_CURRENCY = {"AD":"EUR","AE":"AED","AF":"AFN","AG":"XCD","AI":"XCD","AL":"ALL","AM":"AMD","AO":"AOA","AR":"ARS","AS":"USD","AT":"EUR","AU":"AUD","AW":"AWG","AX":"EUR","AZ":"AZN","BA":"BAM","BB":"BBD","BD":"BDT","BE":"EUR","BF":"XOF","BG":"BGN","BH":"BHD","BI":"BIF","BJ":"XOF","BL":"EUR","BM":"BMD","BN":"BND","BO":"BOB","BQ":"USD","BR":"BRL","BS":"BSD","BT":"INR","BW":"BWP","BY":"BYN","BZ":"BZD","CA":"CAD","CC":"AUD","CD":"CDF","CF":"XAF","CG":"XAF","CH":"CHF","CI":"XOF","CK":"NZD","CL":"CLP","CM":"XAF","CN":"CNY","CO":"COP","CR":"CRC","CU":"CUP","CV":"CVE","CW":"XCG","CX":"AUD","CY":"EUR","CZ":"CZK","DE":"EUR","DJ":"DJF","DK":"DKK","DM":"XCD","DO":"DOP","DZ":"DZD","EC":"USD","EE":"EUR","EG":"EGP","EH":"MAD","ER":"ERN","ES":"EUR","ET":"ETB","FI":"EUR","FJ":"FJD","FK":"FKP","FM":"USD","FO":"DKK","FR":"EUR","GA":"XAF","GB":"GBP","GD":"XCD","GE":"GEL","GF":"EUR","GG":"GBP","GH":"GHS","GI":"GIP","GL":"DKK","GM":"GMD","GN":"GNF","GP":"EUR","GQ":"XAF","GR":"EUR","GT":"GTQ","GU":"USD","GW":"XOF","GY":"GYD","HK":"HKD","HN":"HNL","HR":"EUR","HT":"HTG","HU":"HUF","ID":"IDR","IE":"EUR","IL":"ILS","IM":"GBP","IN":"INR","IQ":"IQD","IR":"IRR","IS":"ISK","IT":"EUR","JE":"GBP","JM":"JMD","JO":"JOD","JP":"JPY","KE":"KES","KG":"KGS","KH":"KHR","KI":"AUD","KM":"KMF","KN":"XCD","KP":"KPW","KR":"KRW","KW":"KWD","KY":"KYD","KZ":"KZT","LA":"LAK","LB":"LBP","LC":"XCD","LI":"CHF","LK":"LKR","LR":"LRD","LS":"ZAR","LT":"EUR","LU":"EUR","LV":"EUR","LY":"LYD","MA":"MAD","MC":"EUR","MD":"MDL","ME":"EUR","MF":"EUR","MG":"MGA","MH":"USD","MK":"MKD","ML":"XOF","MM":"MMK","MN":"MNT","MO":"MOP","MP":"USD","MQ":"EUR","MR":"MRU","MS":"XCD","MT":"EUR","MU":"MUR","MV":"MVR","MW":"MWK","MX":"MXN","MY":"MYR","MZ":"MZN","NA":"ZAR","NC":"XPF","NE":"XOF","NF":"AUD","NG":"NGN","NI":"NIO","NL":"EUR","NO":"NOK","NP":"NPR","NR":"AUD","NU":"NZD","NZ":"NZD","OM":"OMR","PA":"PAB","PE":"PEN","PF":"XPF","PG":"PGK","PH":"PHP","PK":"PKR","PL":"PLN","PM":"EUR","PN":"NZD","PR":"USD","PS":"ILS","PT":"EUR","PW":"USD","PY":"PYG","QA":"QAR","RE":"EUR","RO":"RON","RS":"RSD","RU":"RUB","RW":"RWF","SA":"SAR","SB":"SBD","SC":"SCR","SD":"SDG","SE":"SEK","SG":"SGD","SH":"SHP","SI":"EUR","SJ":"NOK","SK":"EUR","SL":"SLE","SM":"EUR","SN":"XOF","SO":"SOS","SR":"SRD","SS":"SSP","ST":"STN","SV":"USD","SX":"XCG","SY":"SYP","SZ":"SZL","TC":"USD","TD":"XAF","TG":"XOF","TH":"THB","TJ":"TJS","TK":"NZD","TL":"USD","TM":"TMT","TN":"TND","TO":"TOP","TR":"TRY","TT":"TTD","TV":"AUD","TW":"TWD","TZ":"TZS","UA":"UAH","UG":"UGX","US":"USD","UY":"UYU","UZ":"UZS","VA":"EUR","VC":"XCD","VE":"VES","VG":"USD","VI":"USD","VN":"VND","VU":"VUV","WF":"XPF","WS":"WST","YE":"YER","YT":"EUR","ZA":"ZAR","ZM":"ZMW","ZW":"USD"};
+const _countryNames = (() => { try { return new Intl.DisplayNames(["en"], { type: "region" }); } catch { return null; } })();
+const countryName = (c) => (_countryNames && _countryNames.of(c)) || c;
+function guessCountry() { const r = (navigator.language || "").split("-")[1]; return r && COUNTRY_CODES.includes(r.toUpperCase()) ? r.toUpperCase() : ""; }
+/** <option> list (HTML string; every value is a fixed ISO code and every label comes from Intl). */
+function countryOptionsHtml(selected) {
+  const sel = String(selected || "").toUpperCase();
+  const opts = COUNTRY_CODES.map((c) => [c, countryName(c)]).sort((a, b) => a[1].localeCompare(b[1]));
+  return `<option value="">Select your country…</option>` + opts.map(([c, n]) => `<option value="${c}"${c === sel ? " selected" : ""}>${n.replace(/[<>&"]/g, "")}</option>`).join("");
+}
+function guestCurrency() { const g = getGuest(); return (g && g.countryCode && COUNTRY_CURRENCY[g.countryCode]) || ""; }
+function rememberCurrencyForSite() {
+  try { const cur = guestCurrency(); if (cur && !localStorage.getItem("uyeh_currency")) localStorage.setItem("uyeh_currency", cur); } catch { /* ignore */ }
+}
+
+// Registration: required country field
+(function () {
+  const sel = $("regCountry"); if (!sel) return;
+  sel.innerHTML = countryOptionsHtml(guessCountry());
+  const err = $("regCountryErr");
+  sel.addEventListener("change", () => { err.textContent = ""; sel.removeAttribute("aria-invalid"); });
+  $("registerForm").addEventListener("submit", (e) => {
+    if (!sel.value) {
+      e.preventDefault(); e.stopImmediatePropagation();
+      err.textContent = "Please select your country."; sel.setAttribute("aria-invalid", "true"); sel.focus();
+    }
+  }, true);
+  const _register = guestApi.register;
+  guestApi.register = (payload) => _register({ ...payload, countryCode: sel.value });
+})();
+
+// Existing accounts with no country on file: ask once.
+function promptCountryIfMissing() {
+  const g = getGuest(); if (!g || g.countryCode || sessionStorage.getItem("countryAsked")) return;
+  sessionStorage.setItem("countryAsked", "1");
+  const m = openModal(html`<h3>Where are you travelling from?</h3><p class="modal-sub">We use your country to show prices in your own currency and to read your phone number correctly.</p><div id="ctNotice"></div>
+    <form id="ctForm"><div class="form-field"><label for="ctCountry">Country</label><select id="ctCountry" required>${raw(countryOptionsHtml(guessCountry()))}</select></div>
+    <div class="modal-actions"><button type="button" class="btn btn-outline" onclick="closeModal(this)">Later</button><button class="btn btn-primary" id="ctBtn" type="submit">Save</button></div></form>`);
+  $("ctForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const code = $("ctCountry").value; if (!code) return showNotice("ctNotice", "Please select your country.");
+    await withBusy($("ctBtn"), async () => {
+      try { await guestApi.updateProfile({ countryCode: code }); const s = getGuest(); s.countryCode = code; setSession(getToken(), getRefreshToken(), s); rememberCurrencyForSite(); loadRatesOnce(); closeModal(m); toast("Thanks — saved.", "success"); }
+      catch (err) { showNotice("ctNotice", err.message); }
+    }, "Saving…");
+  });
+}
+const _showApp18 = showApp;
+showApp = async function () { const r = await _showApp18.apply(this, arguments); rememberCurrencyForSite(); loadRatesOnce(); promptCountryIfMissing(); return r; };
+
+// Approximate price in the guest's own currency (charges are still made in the property's currency).
+let _fx = null, _fxTried = false;
+async function loadRatesOnce() {
+  if (_fx || _fxTried || !guestCurrency()) return; _fxTried = true;
+  try { const r = await fetch(`${API_BASE}/exchange-rates`); if (r.ok) { const j = await r.json(); if (j && j.rates && j.source !== "disabled") _fx = j; } } catch { /* optional */ }
+}
+const _money18 = money;
+money = function (amount, currency) {
+  const base = _money18(amount, currency);
+  try {
+    const to = guestCurrency(), from = currency || _baseCurrency, n = Number(amount);
+    if (!_fx || !to || !from || to === from || !Number.isFinite(n) || n === 0) return base;
+    if (_fx.asOf && Date.now() - Date.parse(_fx.asOf) > 72 * 3600 * 1000) return base;
+    const r = _fx.rates || {}; if (!r[from] || !r[to]) return base;
+    const conv = (n / r[from]) * r[to];
+    return `${base} (≈ ${_money18(Math.round(conv * 100) / 100, to)})`;
+  } catch { return base; }
+};
+
+
 $("forgotForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const email = $("forgotEmail").value.trim().toLowerCase();
@@ -1686,7 +1817,8 @@ async function submitBookingForm(e, room) {
         promoCode: $("bkPromo").value.trim() || undefined,
         guest: { name, email: getGuest().email, phone: $("bkPhone").value.trim() || undefined },
       });
-      // Booking is created PENDING — payment is a separate step.
+      // PATCH25-FREE: a 0.00 booking is already confirmed by the server - nothing to pay.
+      if (booking.status === "CONFIRMED" && !(Number(booking.totalAmount) > 0)) { closeBookingModal(); toast("Booking confirmed - no payment is due. A confirmation is on its way to your email.", "success"); switchPage("bookings"); return; }
       let payUrl = null;
       try { payUrl = await startBookingPayment(_searchContext.branchId, booking); }
       catch (err) { closeBookingModal(); toast(`Your booking is saved, but payment couldn't start: ${err.message} You can pay from My Trips.`, "error"); switchPage("bookings"); return; }
@@ -1703,6 +1835,7 @@ async function startPayment(kind, rec, branchId) {
   const base = window.location.origin + window.location.pathname;
   try {
     const r = await (kind === "booking" ? guestApi.payBooking(rec.id, base) : guestApi.payOrder(rec.id, base));
+    if (r && r.free) return "__FREE__";
     return r.url || null;
   } catch (err) {
     // 404 from the route itself means "no such booking/order"; any other 404 means this server has no /pay route yet.
@@ -1729,7 +1862,7 @@ async function payPendingBooking(branchId, id, currency, btn) {
   await withBusy(btn, async () => {
     try {
       const url = await startPayment("booking", { id, currency, branchId }, branchId);
-      if (url) goTo(url); else showNotice("myBookingsNotice", "We couldn't open the payment page. Please try again in a moment.");
+      if (url === "__FREE__") { toast("No payment is due - your booking is confirmed.", "success"); loadMyBookingsPage(); } else if (url) goTo(url); else showNotice("myBookingsNotice", "We couldn't open the payment page. Please try again in a moment.");
     } catch (err) { showNotice("myBookingsNotice", err.message); }
   }, "Opening…");
 }
@@ -1836,7 +1969,8 @@ function tripCard(b) {
         ${b.status === "PENDING" ? html`<button class="btn btn-primary btn-sm" onclick="payPendingBooking('${b.branchId}','${b.id}','${b.currency}', this)">Pay now</button>` : ""}
         ${b.status === "CHECKED_IN" ? html`<button class="btn btn-primary btn-sm" onclick="openFolioModal('${b.id}','${room.roomNumber || ""}')"><i class="fas fa-receipt"></i> Room charges</button>
           <button class="btn btn-outline btn-sm" onclick="switchPage('order')"><i class="fas fa-utensils"></i> Order</button>
-          <button class="btn btn-outline btn-sm" onclick="openLateCheckout('${b.id}')"><i class="fas fa-clock"></i> Late checkout</button>
+          ${lateCheckoutBlock(b)}
+          ${extendStayBlock(b)}
           <button class="btn btn-outline btn-sm" onclick="openReportIssue('${b.id}')"><i class="fas fa-wrench"></i> Report an issue</button>` : ""}
         ${["PENDING", "CONFIRMED"].includes(b.status) && kind === "upcoming" ? html`<button class="btn btn-outline btn-sm" onclick="openPreRegister(${refJs(b)})"><i class="fas fa-id-card"></i> Online check-in</button>
           <button class="btn btn-outline btn-sm" onclick="openModifyBooking(${refJs(b)})"><i class="fas fa-pen"></i> Change dates</button>` : ""}
@@ -1985,13 +2119,13 @@ function openPreRegister(b) {
 
 /* ---- late checkout / report an issue ---- */
 function openLateCheckout(bookingId) {
-  const m = openModal(html`<h3>Request a late checkout</h3><p class="modal-sub">We'll check whether your room is free after you and confirm shortly.</p><div id="lcNotice"></div>
-    <form id="lcForm"><div class="form-field"><label for="lcUntil">I'd like to stay until</label><select id="lcUntil">${html.join(["12:00", "13:00", "14:00", "15:00", "16:00", "18:00"].map((t) => html`<option value="${t}" ${t === "14:00" ? "selected" : ""}>${t}</option>`))}</select></div>
+  const m = openModal(html`<h3>Request a late checkout</h3><p class="modal-sub">Standard check-out is 12:00 so we can prepare the room for the next guest. Tell us how late you'd like to stay and we'll confirm shortly.</p><div id="lcNotice"></div>
+    <form id="lcForm"><div class="form-field"><label for="lcUntil">I'd like to stay until</label><select id="lcUntil">${html.join(["13:00", "14:00", "15:00", "16:00", "17:00", "18:00"].map((t) => html`<option value="${t}" ${t === "14:00" ? "selected" : ""}>${t}</option>`))}</select></div>
     <div class="modal-actions"><button type="button" class="btn btn-outline" onclick="closeModal(this)">Cancel</button><button class="btn btn-primary" id="lcBtn" type="submit">Send request</button></div></form>`);
   $("lcForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     await withBusy($("lcBtn"), async () => {
-      try { const r = await guestApi.lateCheckout(bookingId, $("lcUntil").value); closeModal(m); toast(r.message || "Request sent.", r.likely ? "success" : "info"); }
+      try { const r = await guestApi.lateCheckout(bookingId, $("lcUntil").value); closeModal(m); toast(r.message || "Request sent.", r.likely ? "success" : "info"); if (typeof loadMyBookingsPage === "function") loadMyBookingsPage(); }
       catch (err) { showNotice("lcNotice", err.message); }
     }, "Sending…");
   });
@@ -2800,6 +2934,7 @@ function renderProfileTab(tab) {
       <div class="row" style="margin-bottom:18px;"><div class="avatar" style="width:56px;height:56px;font-size:1.1rem;">${initials(p.name)}</div><div><b>${p.name || ""}</b><div class="small muted">${p.email || ""} ${verified ? html`<span class="badge badge-confirmed">Verified</span>` : html`<span class="badge badge-pending">Not verified</span> <button type="button" class="link-btn" onclick="resendVerification()">Resend email</button>`}</div></div></div>
       <div class="form-row"><div class="form-field"><label for="pfName">Full name</label><input type="text" id="pfName" value="${p.name || ""}" required autocomplete="name"></div>
         <div class="form-field"><label for="pfPhone">Phone</label><input type="tel" id="pfPhone" value="${p.phone || ""}" autocomplete="tel"></div></div>
+      <div class="form-field"><label for="pfCountry">Country</label><select id="pfCountry" autocomplete="country">${raw(countryOptionsHtml(p.countryCode || (getGuest() || {}).countryCode))}</select></div>
       <div class="form-field"><label for="pfEmail">Email</label><input type="email" id="pfEmail" value="${p.email || ""}" required autocomplete="email"></div>
       <div class="form-row"><div class="form-field"><label for="pfDob">Birthday <span class="opt">(optional)</span></label><input type="date" id="pfDob" value="${p.dateOfBirth ? String(p.dateOfBirth).slice(0, 10) : ""}"></div>
         <div class="form-field"><label for="pfAnniversary">Anniversary <span class="opt">(optional)</span></label><input type="date" id="pfAnniversary" value="${p.anniversaryDate ? String(p.anniversaryDate).slice(0, 10) : ""}"></div></div>
@@ -2812,10 +2947,10 @@ function renderProfileTab(tab) {
       if (!EMAIL_RE.test(email)) return showNotice("profileNotice", "Please enter a valid email address.");
       await withBusy($("pfSubmitBtn"), async () => {
         try {
-          const { profile } = await guestApi.updateProfile({ name, phone: $("pfPhone").value.trim(), email, dateOfBirth: $("pfDob").value || null, anniversaryDate: $("pfAnniversary").value || null });
+          const { profile } = await guestApi.updateProfile({ name, phone: $("pfPhone").value.trim(), email, countryCode: $("pfCountry") && $("pfCountry").value || undefined, dateOfBirth: $("pfDob").value || null, anniversaryDate: $("pfAnniversary").value || null });
           const emailChanged = (window._guestProfile?.email || "") !== profile.email;
           window._guestProfile = profile;
-          const s = getGuest(); s.name = profile.name; s.email = profile.email; setSession(getToken(), getRefreshToken(), s); renderNav();
+          const s = getGuest(); s.name = profile.name; s.email = profile.email; if (profile.countryCode) s.countryCode = profile.countryCode; setSession(getToken(), getRefreshToken(), s); renderNav();
           showNotice("profileNotice", "Profile updated.", "success"); if (emailChanged) renderProfileTab("details");
         } catch (err) { showNotice("profileNotice", err.message); }
       }, "Saving…");
