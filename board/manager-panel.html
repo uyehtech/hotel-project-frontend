@@ -3668,6 +3668,13 @@ async function fdRefresh() {
     fdRender();
   } catch (err) { mp8Error("fdTable", err); }
 }
+/* ---------- PATCH26-OVERSTAY (manager panel) ---------- */
+function fdIsOverstay(b) {
+  if (!b || b.status !== "CHECKED_IN") return false;
+  const n = new Date(), today = n.getFullYear() + "-" + String(n.getMonth() + 1).padStart(2, "0") + "-" + String(n.getDate()).padStart(2, "0");
+  const co = String(b.checkOut || "").slice(0, 10);
+  return co < today || (co === today && n.getHours() >= 12);
+}
 function fdRender() {
   const today = mp8Today();
   const rows = _fdBookings.filter((b) => {
@@ -3688,7 +3695,7 @@ function fdRender() {
           actions.push(html`<button class="btn btn-outline btn-sm" onclick="fdOpenAssignRoom('${b.id}')">Assign room</button>`);
           actions.push(html`<button class="btn btn-primary btn-sm" onclick="fdOpenCheckIn('${b.id}')">Check in</button>`);
         }
-        if (b.status === "CHECKED_IN") actions.push(html`<button class="btn btn-primary btn-sm" onclick="fdOpenCheckOut('${b.id}')">Check out</button>`);
+        if (b.status === "CHECKED_IN") actions.push(html`<button class="btn ${fdIsOverstay(b) ? "btn-danger" : "btn-primary"} btn-sm" onclick="fdOpenCheckOut('${b.id}')">${fdIsOverstay(b) ? "Settle & check out" : "Check out"}</button>`);
         if (["PENDING", "CONFIRMED"].includes(b.status)) actions.push(html`<button class="btn btn-outline btn-sm" onclick="fdOpenTransfer('${b.id}')">Transfer</button>`);
         if (canPay) {
           actions.push(html`<button class="btn btn-outline btn-sm" onclick="fdOpenRefund('${b.id}')">Refund</button>`);
@@ -3699,7 +3706,7 @@ function fdRender() {
           <td><b>${b.guest?.name || "—"}</b><div class="cell-sub">${b.guest?.email || ""}${b.guestTier ? ` · ${b.guestTier}` : ""}</div></td>
           <td>${b.room?.roomNumber || "unassigned"}<div class="cell-sub">${b.room?.name || ""}</div></td>
           <td>${mp8Date(b.checkIn)} → ${mp8Date(b.checkOut)}</td>
-          <td>${mp8Badge(b.status)}</td>
+          <td>${mp8Badge(b.status)}${fdIsOverstay(b) ? html`<div class="cell-sub"><span class="badge badge-cancelled" title="Past check-out time and still in the room">overstay</span></div>` : ""}</td>
           <td>${mp8Money(b.totalAmount, b.currency)}</td>
           <td style="text-align:right;"><div class="row-actions">${html.join(actions)}</div></td>
         </tr>`;
